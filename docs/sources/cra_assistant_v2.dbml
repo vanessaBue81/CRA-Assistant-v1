@@ -1,0 +1,1355 @@
+Project cra_assistant {
+  database_type: 'PostgreSQL'
+  Note: 'CRA Assistant - Datenmodell Version 2. A-xx = Anforderung im Anforderungsdokument, US-xx = User Stories'
+}
+
+// =====================================================================
+// 1. Mandant und Plattform
+// =====================================================================
+
+Table mandant {
+  id uuid [pk]
+  name varchar [not null]
+  status varchar [not null]
+  angelegt_am timestamptz [not null]
+  logo_ref varchar [note: 'Verweis auf die Logo-Datei (US-52, A-102)']
+  primaerfarbe varchar [note: 'Hex-Farbwert, z. B. #1A4F8B (US-53, A-102)']
+  sekundaerfarbe varchar [note: 'Hex-Farbwert fuer Akzente (US-53, A-102)']
+  schwachstellen_repo_aktiv boolean [not null, default: false, note: 'Schaltet das optionale Schwachstellenrepository ein (US-39, A-63)']
+
+  Note: '''
+    Das Kundenunternehmen, dem alle Daten gehoeren (US-46, A-97).
+    Der Betreiber legt Mandanten an. Hier stehen auch Logo, Farben und die Freischaltung optionaler Module.
+  '''
+}
+
+Enum export_typ {
+  export
+  import
+}
+
+Enum export_umfang {
+  alle_daten
+  mandant
+  produktinventar
+  risikoexport
+}
+
+Enum job_status {
+  angelegt
+  laeuft
+  fertig
+  fehlgeschlagen
+}
+
+Table export_job {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  konto_id uuid [ref: >? benutzerkonto.id, note: 'Wer den Auftrag gestartet hat']
+  typ export_typ [not null]
+  umfang export_umfang [not null]
+  datei_ref varchar [note: 'Datei mit den exportierten bzw. importierten Daten']
+  status job_status [not null]
+  zeitpunkt timestamptz [not null]
+
+  Note: '''
+    Protokoll eines Exports oder Imports (A-101).
+    umfang = alle_daten: Nutzer exportiert alle seine Daten (US-49).
+    umfang = mandant: Betreiber exportiert oder importiert einen ganzen Mandanten (US-47).
+    umfang = risikoexport: Risikoexport eines Produkts (US-14, A-88).
+    umfang = produktinventar: Export der Produktliste.
+  '''
+}
+
+// =====================================================================
+// 2. Personen, Konten und Rechte
+// =====================================================================
+
+Table person {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  organisation_id uuid [ref: >? organisation.id, note: 'Firma, bei der die Person arbeitet (falls extern)']
+  name varchar [not null]
+  email varchar
+  funktion varchar
+
+  Note: '''
+    Verantwortliche Person in den Stammdaten, z. B. ein Produktverantwortlicher (US-18, US-36, A-05).
+    Eine Person hat kein eigenes Login. Sie kann aber mit einem Benutzerkonto verknuepft sein (siehe benutzerkonto.person_id).
+  '''
+}
+
+Table sso_verbindung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  anbieter varchar [not null, note: 'z. B. Microsoft Entra, Okta']
+  issuer varchar [not null, note: 'Adresse des Identity Providers']
+  client_id varchar [not null]
+  aktiv boolean [not null, default: true]
+
+  Note: 'Anbindung eines Mandanten an sein Firmenkonto (SSO), damit sich Nutzer darueber anmelden (US-48, A-96).'
+}
+
+Table sso_gruppe {
+  id uuid [pk]
+  sso_verbindung_id uuid [not null, ref: > sso_verbindung.id]
+  extern_id varchar [not null, note: 'Gruppen-ID beim Identity Provider']
+  name varchar [not null]
+
+  indexes {
+    (sso_verbindung_id, extern_id) [unique]
+  }
+
+  Note: 'Gruppe aus dem Identity Provider. An sie koennen Rollen geknuepft werden (US-51, A-96).'
+}
+
+Table benutzerkonto {
+  id uuid [pk]
+  mandant_id uuid [ref: >? mandant.id, note: 'Leer bei Betreiber-Konten']
+  ist_betreiber boolean [not null, default: false, note: 'Plattform-Betreiber, ausserhalb der Mandantendaten (A-99)']
+  person_id uuid [unique, ref: -? person.id, note: 'Optional: die Person, die zu diesem Login gehoert']
+  sso_verbindung_id uuid [ref: >? sso_verbindung.id]
+  sso_subject varchar [note: 'Eindeutige Kennung aus dem SSO-Login']
+  login varchar [not null, unique]
+  aktiv boolean [not null, default: true]
+
+  indexes {
+    (sso_verbindung_id, sso_subject) [unique]
+  }
+
+  Note: '''
+    Ein Login (US-48, US-50).
+    Regel: ist_betreiber = true genau dann, wenn mandant_id leer ist.
+    Betreiber-Rechte ergeben sich nur aus ist_betreiber, nicht aus einer Rolle. Der Betreiber sieht keine Inhalte der Mandanten (A-99).
+  '''
+}
+
+Table benutzergruppe {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  name varchar [not null]
+
+  indexes {
+    (mandant_id, name) [unique]
+  }
+
+  Note: 'Gruppe von Benutzerkonten eines Mandanten, z. B. das Security-Team. Die Gruppe bekommt gemeinsam Zugriff (A-94).'
+}
+
+Table benutzergruppe_mitglied {
+  gruppe_id uuid [not null, ref: > benutzergruppe.id]
+  konto_id uuid [not null, ref: > benutzerkonto.id]
+
+  indexes {
+    (gruppe_id, konto_id) [pk]
+  }
+
+  Note: 'Ordnet Benutzerkonten einer Benutzergruppe zu (A-94).'
+}
+
+Table rolle {
+  id uuid [pk]
+  name varchar [not null, unique, note: 'Produktverantwortlicher, Compliance Manager, Security Champion, Nur-Lesen']
+
+  Note: '''
+    Systemrolle: legt fest, was jemand darf (US-50, A-91). Die Rollen gelten fuer alle Mandanten gleich.
+    Welche Rolle was darf, steht in der Anwendung, nicht in der Datenbank (A-93):
+    Security Champion legt neue Massnahmen an, Produktverantwortlicher setzt die Geltung fuer sein Produkt,
+    unternehmensweite Geltung setzt nur der Compliance Manager, Nur-Lesen aendert nichts (A-55).
+    Nicht zu verwechseln mit organisation_rolle.
+    Rolle "Produktverantwortlicher" (A-91): gibt einem Konto das Recht, Produkte zu pflegen.
+    Die verantwortliche Person eines Produkts (produkt.verantwortlich_id) ist davon getrennt und braucht kein Konto.
+    Hat die Person ein verknuepftes Konto, schlaegt das Werkzeug die Rolle vor, vergibt sie aber nicht automatisch.
+  '''
+}
+
+Enum geltungsbereich {
+  alle
+  produktgruppe
+  produktcluster
+  produkt
+}
+
+Table berechtigung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  rolle_id uuid [not null, ref: > rolle.id]
+  konto_id uuid [ref: >? benutzerkonto.id]
+  benutzergruppe_id uuid [ref: >? benutzergruppe.id]
+  sso_gruppe_id uuid [ref: >? sso_gruppe.id]
+  geltungsbereich geltungsbereich [not null]
+  produktgruppe_id uuid [ref: >? produktgruppe.id]
+  produktcluster_id uuid [ref: >? produktcluster.id]
+  produkt_id uuid [ref: >? produkt.id]
+
+  Note: '''
+    Gibt einem Empfaenger eine Rolle fuer einen Bereich (US-50, US-51, A-90, A-94).
+    Regel Empfaenger: genau eines von konto_id, benutzergruppe_id, sso_gruppe_id ist gesetzt.
+    Regel Bereich: bei alle ist keine der drei Bereichsspalten gesetzt, sonst genau die zu geltungsbereich passende.
+    "Ausgewaehlte Produkte" (A-90) werden ueber einen Produktcluster abgebildet.
+  '''
+}
+
+// =====================================================================
+// 3. Organisationen und Zulieferer
+// =====================================================================
+
+Table organisation {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  name varchar [not null]
+  land varchar
+  kontakt varchar
+
+  Note: '''
+    Externe Firma: Hersteller, Zulieferer, Importeur, Dienstleister, Kunde usw. (US-35, US-41, A-56).
+    Ein einziger Eintragstyp fuer alle, die Rollen stehen in organisation_rolle.
+  '''
+}
+
+Enum organisation_rolle_typ {
+  hersteller
+  zulieferer
+  importeur
+  haendler
+  white_label_anbieter
+  dienstleister
+  kunde
+}
+
+Table organisation_rolle {
+  organisation_id uuid [not null, ref: > organisation.id]
+  rolle organisation_rolle_typ [not null]
+
+  indexes {
+    (organisation_id, rolle) [pk]
+  }
+
+  Note: 'Rollen einer Organisation. Eine Firma kann mehrere haben. Nicht zu verwechseln mit der Systemrolle in rolle.'
+}
+
+Table zulieferbeziehung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [not null, ref: > produkt.id]
+  zulieferer_id uuid [not null, ref: > organisation.id]
+
+  indexes {
+    (produkt_id, zulieferer_id) [unique]
+  }
+
+  Note: '''
+    Welche externe Firma steckt in diesem Produkt (n:m). So sieht man, welcher Zulieferer wie viele Produkte liefert (US-24, A-57).
+    Die Art der Herkunft steht in produkt.herkunft.
+  '''
+}
+
+Table kunde_produkt {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  kunde_id uuid [not null, ref: > organisation.id]
+  produkt_id uuid [not null, ref: > produkt.id]
+
+  indexes {
+    (kunde_id, produkt_id) [unique]
+  }
+
+  Note: '''
+    Welcher Kunde hat welches Produkt gekauft (n:m).
+    Damit kann der Vertrieb einem Kunden eine Aussage zu allen seinen Produkten geben (US-19).
+    Regel: kunde_id ist eine Organisation mit der Rolle kunde.
+  '''
+}
+
+Enum versand_status {
+  offen
+  versendet
+  beantwortet
+  ueberfaellig
+}
+
+Table fragebogen_versand {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  zulieferbeziehung_id uuid [not null, ref: > zulieferbeziehung.id]
+  fragenkatalog_id uuid [not null, ref: > fragenkatalog.id]
+  versendet_am timestamptz
+  frist date
+  status versand_status [not null]
+
+  Note: '''
+    Ein Fragebogen, der an einen Lieferanten geht, zu einer Zulieferbeziehung (US-05, US-30, A-60).
+    Zeigt dem Einkauf, welcher Lieferant welchen Fragebogen bekommen muss bzw. schon bekommen hat.
+  '''
+}
+
+Table zulieferbewertung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  zulieferbeziehung_id uuid [not null, ref: > zulieferbeziehung.id]
+  versand_id uuid [ref: >? fragebogen_versand.id, note: 'Fragebogen, auf dem die Bewertung beruht']
+  bearbeiter_id uuid [ref: >? benutzerkonto.id]
+  bewertet_am date [not null]
+  ergebnis varchar [not null]
+
+  Note: '''
+    Ergebnis der Bewertung eines Zulieferers fuer ein zugekauftes Produkt (US-30, A-58).
+    Regel: versand_id gehoert zur selben zulieferbeziehung_id.
+    Eine Umsetzungsantwort kann sich auf diese Bewertung stuetzen (A-59, siehe nachweis).
+  '''
+}
+
+// =====================================================================
+// 4. Produkte
+// =====================================================================
+
+Table produktgruppe {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  name varchar [not null]
+
+  indexes {
+    (mandant_id, name) [unique]
+  }
+
+  Note: '''
+    Organisatorische Einheit, z. B. Sparte oder Produktfamilie (A-21).
+    Das Unternehmen legt sie selbst fest. Jedes Produkt gehoert zu genau einer Gruppe (A-22). Gruppen lassen sich gemeinsam auswerten (A-23).
+  '''
+}
+
+Table produktcluster {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  name varchar [not null]
+
+  indexes {
+    (mandant_id, name) [unique]
+  }
+
+  Note: 'Freie Zusammenstellung von Produkten fuer gemeinsame Auswertungen. Ein Produkt kann in mehreren Clustern sein (US-16).'
+}
+
+Table produktcluster_mitglied {
+  cluster_id uuid [not null, ref: > produktcluster.id]
+  produkt_id uuid [not null, ref: > produkt.id]
+
+  indexes {
+    (cluster_id, produkt_id) [pk]
+  }
+
+  Note: 'Ordnet Produkte einem Produktcluster zu (n:m, US-16).'
+}
+
+Table klasse {
+  id uuid [pk]
+  name varchar [not null, unique, note: 'Standard, Wichtig I, Wichtig II, Kritisch']
+
+  Note: 'Eine der vier CRA-Klassen (A-12). Vom Betreiber zentral gepflegt (A-100).'
+}
+
+Enum anhang_typ {
+  anhang_iii
+  anhang_iv
+}
+
+Table eintrag {
+  id uuid [pk]
+  klasse_id uuid [not null, ref: > klasse.id]
+  anhang anhang_typ [not null]
+  bezeichnung varchar [not null, note: 'z. B. Router']
+
+  Note: 'Eine Zeile aus Anhang III oder IV des CRA mit der zugehoerigen Klasse (A-13). Vom Betreiber zentral gepflegt (A-100).'
+}
+
+Enum produkt_art {
+  hardware
+  software
+  hardware_und_software
+}
+
+Enum bereitstellungsform {
+  lokal_installierbar
+  hardware
+  online_dienst
+  hybrid
+}
+
+Enum herkunft {
+  selbst
+  zugekauft
+  import
+  handel
+  white_label
+}
+
+Enum cra_geltung {
+  cra_pflichtig
+  nicht_pflichtig
+  pruefen
+}
+
+Table produktvorlage {
+  id uuid [pk]
+  mandant_id uuid [ref: >? mandant.id, note: 'Leer = Vorlage des Betreibers fuer alle Mandanten']
+  name varchar [not null, note: 'z. B. Router fuer Heimnetz']
+  beschreibung text
+  art produkt_art [not null]
+  bereitstellungsform bereitstellungsform [not null]
+  herkunft herkunft
+  klasse_id uuid [ref: >? klasse.id, note: 'Vorgeschlagene Klasse']
+  eintrag_id uuid [ref: >? eintrag.id, note: 'Vorgeschlagener Eintrag aus Anhang III oder IV']
+
+  Note: '''
+    Muster fuer neue Produkte (US-17, A-08, A-100).
+    Beim Anlegen waehlt man eine Vorlage, das Werkzeug fuellt Art, Bereitstellungsform, Herkunft, Klasse und Eintrag vor. Alles bleibt aenderbar.
+    Ohne Mandant: Vorlage des Betreibers, fuer alle Mandanten sichtbar. Sie enthaelt keine Mandantendaten.
+    Mit Mandant: eigene Vorlage des Unternehmens, nur dort sichtbar.
+    Klasse und Eintrag sind nur ein Vorschlag. Die Einstufung entscheidet der Hersteller (A-15).
+  '''
+}
+
+Table produkt {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  gruppe_id uuid [not null, ref: > produktgruppe.id]
+  verantwortlich_id uuid [ref: >? person.id, note: 'Produktverantwortlicher (A-05)']
+  hersteller_id uuid [ref: >? organisation.id, note: 'Hersteller im Sinne des CRA. Leer bei Eigenentwicklung (dann der Mandant), bei White-Label der Markeninhaber (A-02)']
+  repliziert_von uuid [ref: >? produkt.id, note: 'Quellprodukt, falls als Kopie eines eigenen Produkts angelegt (A-08)']
+  vorlage_id uuid [ref: >? produktvorlage.id, note: 'Produktvorlage, aus der das Produkt angelegt wurde (A-08)']
+  name varchar [not null]
+  art produkt_art [not null, note: 'Hardware, Software oder beides (A-02)']
+  bereitstellungsform bereitstellungsform [not null]
+  herkunft herkunft [not null, note: 'selbst entwickelt, zugekauft, importiert, Handelsware oder White-Label (A-04)']
+  cra_geltung cra_geltung [not null, default: 'pruefen', note: 'Aktueller Stand der Geltungspruefung, Historie in produkteinstufung']
+  geltung_begruendung text [note: 'Vorschlag des Werkzeugs nach Art. 3 der VO (EU) 2024/2847 und Leitlinie C(2026) 6013, Entscheidung beim Hersteller']
+  klasse_id uuid [ref: >? klasse.id, note: 'Aktueller Stand, Historie in produkteinstufung (A-12)']
+  eintrag_id uuid [ref: >? eintrag.id, note: 'Optional, Anhang III oder IV (A-13)']
+  status varchar [not null]
+
+  Note: '''
+    Zentrum des Modells (US-17, US-34, US-40, A-01, A-02).
+    Das Support-Ende steht je Version in produktversion.
+    Regel: klasse_id ist Pflicht, sobald cra_geltung = cra_pflichtig.
+    Regel: Ist eintrag_id gesetzt, ist klasse_id die Klasse des Eintrags.
+    Regel: Nicht pflichtige Produkte erhalten keine Umsetzungsantworten.
+    Zugekaufte Produkte werden auch ohne eigenen Quellcode gefuehrt, bei Bedarf mit der SBOM des Zulieferers (A-11).
+  '''
+}
+
+Enum fernverarbeitung_betreiber {
+  hersteller
+  dritter
+}
+
+Table fernverarbeitung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [not null, ref: > produkt.id]
+  bezeichnung varchar [not null, note: 'z. B. Cloud-Backend der Smart-Home-App']
+  betrieben_durch fernverarbeitung_betreiber [not null]
+  unter_verantwortung_hersteller boolean [not null, note: 'Vom Hersteller entwickelt oder unter dessen Verantwortung']
+  fuer_funktion_notwendig boolean [not null, note: 'Ohne sie kann das Produkt eine Funktion nicht erfuellen']
+
+  Note: '''
+    Fernverarbeitung (Remote Data Processing) eines Produkts, z. B. ein Cloud-Backend.
+    Entscheidet mit, ob der CRA fuer das Produkt gilt. Reine Online-Dienste ohne lokale Komponente fallen nicht darunter.
+  '''
+}
+
+Table produkteinstufung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [not null, ref: > produkt.id]
+  bearbeiter_id uuid [ref: >? benutzerkonto.id]
+  cra_geltung cra_geltung [not null]
+  geltung_begruendung text
+  klasse_id uuid [ref: >? klasse.id, note: 'Leer bei nicht pflichtigen Produkten']
+  eintrag_id uuid [ref: >? eintrag.id]
+  begruendung text
+  eingestuft_am timestamptz [not null]
+
+  Note: '''
+    Historie der Geltungspruefung und der Klasseneinstufung (US-15, US-31, A-12, A-15).
+    Das Ergebnis der Einstufungshilfe ist nur ein Vorschlag, der Mensch entscheidet.
+    Die letzte Zeile entspricht produkt.cra_geltung und produkt.klasse_id.
+  '''
+}
+
+Table produktversion {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [not null, ref: > produkt.id]
+  version varchar [not null]
+  inverkehrbringen date
+  support_ende date [note: 'Ende des Unterstuetzungszeitraums (A-02), mindestens fuenf Jahre']
+
+  indexes {
+    (produkt_id, version) [unique]
+  }
+
+  Note: 'Eine Version eines Produkts mit Datum des Inverkehrbringens und Support-Ende (A-02).'
+}
+
+// =====================================================================
+// 5. Software und Schwachstellen
+// =====================================================================
+
+Enum sbom_format {
+  cyclonedx
+  spdx
+}
+
+Table sbom {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  version_id uuid [not null, ref: > produktversion.id]
+  format sbom_format [not null]
+  datei_ref varchar [note: 'Datei der SBOM']
+  werkzeug_name varchar [note: 'Angebundenes SBOM-Werkzeug']
+  werkzeug_ref varchar [note: 'Referenz der SBOM im Werkzeug']
+  importiert_am timestamptz [not null]
+
+  Note: '''
+    Software-Stueckliste einer Produktversion (US-11, A-65).
+    Regel: entweder ist datei_ref gesetzt oder werkzeug_name zusammen mit werkzeug_ref.
+  '''
+}
+
+Enum komponente_quelle {
+  oss
+  drittanbieter
+  eigen
+}
+
+Table komponente {
+  id uuid [pk]
+  name varchar [not null]
+  version varchar [not null]
+  lizenz varchar
+  quelle komponente_quelle [not null]
+
+  indexes {
+    (name, version, quelle) [unique]
+  }
+
+  Note: '''
+    Software-Bestandteil, z. B. eine Bibliothek.
+    Bewusst fuer alle Mandanten gemeinsam, bildet das Verzeichnis der Open-Source-Komponenten (US-38, A-73).
+  '''
+}
+
+Table sbom_eintrag {
+  sbom_id uuid [not null, ref: > sbom.id]
+  komponente_id uuid [not null, ref: > komponente.id]
+
+  indexes {
+    (sbom_id, komponente_id) [pk]
+  }
+
+  Note: 'Ordnet Komponenten einer SBOM zu.'
+}
+
+Table scan {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  version_id uuid [not null, ref: > produktversion.id]
+  werkzeug varchar [not null]
+  zeitpunkt timestamptz [not null]
+  ergebnis varchar
+
+  Note: 'Sicherheitsscan einer Produktversion. Zeigt, welche Scans bei welchem Produkt laufen (US-09, A-72).'
+}
+
+Enum befund_kategorie {
+  code
+  abhaengigkeit
+}
+
+Enum befund_status {
+  offen
+  geprueft
+  falsch_positiv
+  behoben
+}
+
+Table befund {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  scan_id uuid [not null, ref: > scan.id]
+  komponente_id uuid [ref: >? komponente.id]
+  titel varchar [not null]
+  kategorie befund_kategorie [not null]
+  schweregrad varchar
+  fundstelle varchar [note: 'Datei, Zeile oder Paket']
+  status befund_status [not null, default: 'offen']
+
+  Note: 'Einzelner Befund aus einem Pruefwerkzeug der Entwicklung, z. B. Code-Analyse oder Abhaengigkeitspruefung (A-74).'
+}
+
+Table schwachstelle {
+  id uuid [pk]
+  kennung varchar [not null, unique, note: 'z. B. CVE']
+  schweregrad varchar
+  aktiv_ausgenutzt boolean [not null, default: false, note: 'Aktiv ausgenutzt = kann meldepflichtig sein']
+  erkannt_am timestamptz
+
+  Note: '''
+    Allgemein bekannte Schwachstelle, fuer alle Mandanten gemeinsam.
+    Teil des optionalen Schwachstellenrepositories (US-39, A-63).
+  '''
+}
+
+Enum betroffenheit_status {
+  offen
+  geprueft
+  nicht_betroffen
+  behoben
+}
+
+Table betroffenheit {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  schwachstelle_id uuid [not null, ref: > schwachstelle.id]
+  version_id uuid [not null, ref: > produktversion.id]
+  komponente_id uuid [ref: >? komponente.id]
+  status betroffenheit_status [not null, default: 'offen']
+
+  indexes {
+    (schwachstelle_id, version_id, komponente_id) [unique]
+  }
+
+  Note: '''
+    Eine Produktversion, die von einer Schwachstelle betroffen sein koennte, mit Bearbeitungsstand (US-12, A-66, A-69).
+    Entsteht aus dem Abgleich der SBOM mit oeffentlichen Quellen.
+  '''
+}
+
+// =====================================================================
+// 6. Threat Models, Risiken, CE und Aussagen
+// =====================================================================
+
+Table threat_model {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [not null, ref: > produkt.id]
+  version_id uuid [ref: >? produktversion.id]
+  erstellt_von uuid [ref: >? benutzerkonto.id]
+  titel varchar [not null]
+  methode varchar [note: 'z. B. STRIDE']
+  status varchar [not null]
+  datei_ref varchar
+  aktualisiert_am timestamptz [not null]
+
+  Note: '''
+    Threat Model, zentral abgelegt und pro Produkt auffindbar (US-10, US-37, A-89).
+    Regel: version_id gehoert zu produkt_id.
+  '''
+}
+
+Enum bedrohung_status {
+  offen
+  bewertet
+  adressiert
+}
+
+Table bedrohung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  threat_model_id uuid [not null, ref: > threat_model.id]
+  massnahme_id uuid [ref: >? massnahme.id, note: 'Gegenmassnahme']
+  beschreibung text [not null]
+  kategorie varchar [note: 'z. B. STRIDE-Kategorie']
+  schweregrad varchar
+  status bedrohung_status [not null, default: 'offen']
+
+  Note: 'Einzelne Bedrohung eines Threat Models (US-10, A-89).'
+}
+
+Enum risiko_stufe {
+  gering
+  mittel
+  hoch
+}
+
+Table risiko {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [not null, ref: > produkt.id]
+  betroffenheit_id uuid [ref: >? betroffenheit.id]
+  bedrohung_id uuid [ref: >? bedrohung.id]
+  beschreibung text [not null]
+  eintrittswahrscheinlichkeit risiko_stufe [not null]
+  auswirkung risiko_stufe [not null]
+  stufe risiko_stufe [not null, note: 'Gesamtrisiko, abgeleitet aus Wahrscheinlichkeit und Auswirkung']
+  status varchar [not null]
+  erfasst_am timestamptz [not null]
+
+  Note: '''
+    Erfasstes Risiko eines Produkts (US-14, US-32, A-88).
+    Regel: hoechstens eines von betroffenheit_id und bedrohung_id ist gesetzt.
+    Regel: produkt_id passt zum Produkt der Betroffenheit bzw. des Threat Models.
+  '''
+}
+
+Table risikobewertung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  risiko_id uuid [not null, ref: > risiko.id]
+  bewerter_id uuid [ref: >? benutzerkonto.id]
+  massnahme_id uuid [ref: >? massnahme.id, note: 'Gewaehlte Behandlungsmassnahme']
+  stufe risiko_stufe [not null]
+  begruendung text
+  bewertet_am date [not null]
+
+  Note: 'Historie der Bewertungen eines Risikos (US-32, A-88).'
+}
+
+Table ce_vorlage {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  hersteller_id uuid [ref: >? organisation.id, note: 'Leer = der Mandant selbst']
+  name varchar [not null]
+  anschrift text
+  normen text [note: 'Angewendete harmonisierte Normen, Freitext']
+
+  Note: 'Wiederverwendbare Stammdaten, mit denen die CE-Maske vorausgefuellt wird (US-26, A-87).'
+}
+
+Table ce_kennzeichnung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [not null, ref: > produkt.id]
+  version_id uuid [ref: >? produktversion.id]
+  vorlage_id uuid [ref: >? ce_vorlage.id]
+  konformitaetsverfahren varchar [not null]
+  notifizierte_stelle varchar
+  ausgestellt_am date
+  datei_ref varchar [note: 'Angehaengte Konformitaetserklaerung']
+  status varchar [not null]
+
+  Note: '''
+    CE-Kennzeichnung und Konformitaetserklaerung eines Produkts. Alle CE-Unterlagen sind einsehbar und lassen sich anhaengen (US-25, US-26, A-87).
+    Regel: version_id gehoert zu produkt_id.
+  '''
+}
+
+Enum aussage_status {
+  entwurf
+  freigegeben
+  versendet
+}
+
+Table compliance_aussage {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [not null, ref: > produkt.id]
+  kunde_organisation_id uuid [ref: >? organisation.id]
+  kunde_name varchar [note: 'Freitext, falls der Kunde keine Organisation im System ist']
+  erstellt_von uuid [ref: >? benutzerkonto.id]
+  erstellt_am timestamptz [not null]
+  aussage text [not null]
+  status aussage_status [not null, default: 'entwurf']
+
+  Note: '''
+    Aussage zur CRA-Compliance eines Produkts fuer einen Kunden, z. B. durch den Vertrieb (US-19, A-55).
+    Zu allen Produkten eines Kunden siehe kunde_produkt.
+    Regel: kunde_organisation_id oder kunde_name ist gesetzt.
+  '''
+}
+
+// =====================================================================
+// 7. CRA-Katalog und Massnahmen
+// =====================================================================
+
+Table kategorie {
+  id uuid [pk]
+  name varchar [not null, unique, note: 'z. B. Anhang I Teil I']
+
+  Note: 'Grobe Gliederung der CRA-Anforderungen. Daran lassen sich Anforderungen in Kategorien herunterbrechen (US-08, A-24).'
+}
+
+Table paragraph {
+  id uuid [pk]
+  kategorie_id uuid [not null, ref: > kategorie.id]
+  nummer varchar [not null]
+  unternummer varchar
+  wortlaut text [not null]
+  fundstelle varchar [not null]
+  stand date [not null]
+
+  Note: '''
+    Einzelne CRA-Anforderung im Wortlaut, mit Fundstelle und Stand (A-24). Vom Betreiber zentral gepflegt (A-100).
+    Der Anhang ergibt sich aus der Kategorie.
+  '''
+}
+
+Table massnahmenkatalog_version {
+  id uuid [pk]
+  mandant_id uuid [ref: >? mandant.id, note: 'Leer = mitgelieferter Katalog fuer alle']
+  version varchar [not null]
+  quelle varchar
+  gueltig_ab date [not null]
+  status varchar [not null]
+
+  Note: '''
+    Version eines Massnahmenkatalogs (A-35).
+    Ohne Mandant: der mitgelieferte Katalog des Betreibers (A-100).
+    Mit Mandant: die eigenen Massnahmen des Unternehmens.
+  '''
+}
+
+Enum massnahme_art {
+  prozessual
+  technisch
+  personell
+}
+
+Table massnahme {
+  id uuid [pk]
+  katalog_version_id uuid [not null, ref: > massnahmenkatalog_version.id, note: 'Der Mandantenbezug ergibt sich ueber die Katalogversion']
+  kategorie_id uuid [not null, ref: > kategorie.id]
+  titel varchar [not null]
+  beschreibung text [note: 'Beschreibung der Massnahme (US-21, A-38)']
+  art massnahme_art [not null, note: 'prozessual, technisch oder personell (US-43, US-44, US-45, A-37)']
+  deaktivierbar boolean [not null, default: false, note: 'Nur dann darf ein Mandant sie abschalten oder fuer einen Bereich ausnehmen']
+
+  Note: '''
+    Konkrete Taetigkeit, mit der Anforderungen erfuellt werden, z. B. Firmware-Update (US-20, US-42, A-35).
+    Eine Massnahme kann mehrere Anforderungen abdecken (massnahme_paragraph).
+    Fuer welche Produkte sie gilt, steht in massnahme_geltung.
+  '''
+}
+
+Table massnahme_deaktivierung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  massnahme_id uuid [not null, ref: > massnahme.id]
+  konto_id uuid [ref: >? benutzerkonto.id]
+  grund text
+  deaktiviert_am timestamptz [not null]
+
+  indexes {
+    (mandant_id, massnahme_id) [unique]
+  }
+
+  Note: '''
+    Ein Mandant schaltet eine mitgelieferte Massnahme komplett ab (A-36).
+    Regel: nur wenn massnahme.deaktivierbar = true.
+    Fuer einzelne Produkte, Gruppen oder Cluster nimmt man stattdessen massnahme_geltung mit gilt = false.
+  '''
+}
+
+Table massnahme_geltung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  massnahme_id uuid [not null, ref: > massnahme.id]
+  geltungsbereich geltungsbereich [not null]
+  produktgruppe_id uuid [ref: >? produktgruppe.id]
+  produktcluster_id uuid [ref: >? produktcluster.id]
+  produkt_id uuid [ref: >? produkt.id]
+  gilt boolean [not null, default: true, note: 'true = gilt fuer den Bereich, false = ausgenommen']
+  konto_id uuid [ref: >? benutzerkonto.id, note: 'Wer die Geltung gesetzt hat']
+  gesetzt_am timestamptz [not null]
+
+  indexes {
+    (mandant_id, massnahme_id, geltungsbereich, produktgruppe_id, produktcluster_id, produkt_id) [unique, note: 'In PostgreSQL mit NULLS NOT DISTINCT anlegen']
+  }
+
+  Note: '''
+    Legt fest, fuer welche Produkte eine Massnahme gilt (US-20, US-22, US-23, A-25, A-35, A-93).
+    Der Bereich funktioniert wie in berechtigung: alle, Produktgruppe, Produktcluster oder einzelnes Produkt.
+    Ohne Eintrag gilt eine mitgelieferte Massnahme nach ihrer Verbindlichkeit je Klasse (massnahme_klasse).
+    Eigene Massnahmen des Mandanten gelten nur dort, wo ein Eintrag mit gilt = true besteht.
+    Mit gilt = false wird eine Massnahme ausgenommen, aber nur wenn massnahme.deaktivierbar = true.
+    Wer was setzen darf (A-93): Bereich alle nur der Compliance Manager, einzelnes Produkt der Produktverantwortliche.
+    Regel Bereich: bei alle keine der drei Bereichsspalten, sonst genau die zu geltungsbereich passende.
+  '''
+}
+
+Table massnahme_paragraph {
+  massnahme_id uuid [not null, ref: > massnahme.id]
+  paragraph_id uuid [not null, ref: > paragraph.id]
+
+  indexes {
+    (massnahme_id, paragraph_id) [pk]
+  }
+
+  Note: 'Zeigt, welche Massnahme welche CRA-Anforderung erfuellt (n:m, US-07, A-34).'
+}
+
+Enum verbindlichkeit {
+  muss
+  soll
+  optional
+}
+
+Table massnahme_klasse {
+  massnahme_id uuid [not null, ref: > massnahme.id]
+  klasse_id uuid [not null, ref: > klasse.id]
+  verbindlichkeit verbindlichkeit [not null]
+
+  indexes {
+    (massnahme_id, klasse_id) [pk]
+  }
+
+  Note: '''
+    Wie verbindlich eine Massnahme je Klasse ist: Muss, Soll oder Optional (A-41). Optional = interne Empfehlung.
+    Grundlegende Massnahmen sind in jeder Klasse Muss.
+    ENTSCHIEDEN (A-41): Jede Massnahme ist in jeder Klasse Muss, denn die Anforderungen des CRA sind fuer alle Klassen gleich. Die Klasse aendert nur, wer prueft.
+    Die Tabelle bleibt bestehen, damit Soll oder Optional spaeter ohne Umbau moeglich sind. Bis dahin steht fuer jede Massnahme und jede der vier Klassen eine Zeile mit muss.
+  '''
+}
+
+Table auspraegung {
+  id uuid [pk]
+  massnahme_id uuid [not null, ref: > massnahme.id]
+  stufe varchar [not null]
+  beschreibung text
+
+  indexes {
+    (massnahme_id, stufe) [unique]
+  }
+
+  Note: 'Stufe einer Massnahme, also wie tief und in welchem Umfang sie umgesetzt wird (US-21, A-38).'
+}
+
+Enum entwicklungsphase {
+  konzeption
+  entwicklung
+  test
+  betrieb
+}
+
+Table pruefpunkt {
+  id uuid [pk]
+  auspraegung_id uuid [not null, ref: > auspraegung.id]
+  text text [not null]
+  reihenfolge int [not null]
+  phase entwicklungsphase [note: 'Schritt der sicheren Entwicklung (US-06, A-44)']
+
+  Note: '''
+    Unterpunkt einer Ausspraegung, der sich abhaken laesst, z. B. "Artefakte werden signiert" (A-31).
+    Mit der Phase bildet er die Schritte einer sicheren Entwicklung ab (US-06, A-44).
+  '''
+}
+
+Enum fragenkatalog_zweck {
+  lueckenanalyse
+  lieferant
+  produkteinstufung
+  risiko
+  externe_pruefung
+}
+
+Table fragenkatalog {
+  id uuid [pk]
+  mandant_id uuid [ref: >? mandant.id, note: 'Leer = mitgelieferter Katalog fuer alle']
+  name varchar [not null]
+  zweck fragenkatalog_zweck [not null]
+  version varchar [not null]
+  status varchar [not null]
+
+  Note: '''
+    Gefuehrter Fragenkatalog (US-05, US-29, US-30, US-31, US-32, A-15, A-54, A-58, A-85).
+    Zweck: Lueckenanalyse (US-29), Lieferanten-Fragebogen (US-30), Produkteinstufung (US-31), Risikobewertung (US-32),
+    Vorbereitung auf die externe Pruefung (A-85).
+  '''
+}
+
+Enum antworttyp {
+  ja_nein
+  auswahl
+  freitext
+}
+
+Table frage {
+  id uuid [pk]
+  fragenkatalog_id uuid [not null, ref: > fragenkatalog.id]
+  paragraph_id uuid [ref: >? paragraph.id, note: 'CRA-Anforderung, auf die sich die Frage bezieht']
+  massnahme_id uuid [ref: >? massnahme.id, note: 'Massnahme, auf die sich die Frage bezieht']
+  text text [not null]
+  antworttyp antworttyp [not null]
+  reihenfolge int [not null]
+
+  indexes {
+    (fragenkatalog_id, reihenfolge) [unique]
+  }
+
+  Note: 'Einzelne Frage eines Fragenkatalogs, in fester Reihenfolge.'
+}
+
+Table frage_option {
+  id uuid [pk]
+  frage_id uuid [not null, ref: > frage.id]
+  text varchar [not null]
+  reihenfolge int [not null]
+
+  indexes {
+    (frage_id, reihenfolge) [unique]
+  }
+
+  Note: 'Antwortoption einer Frage vom Typ auswahl.'
+}
+
+// =====================================================================
+// 8. Umsetzung und Nachweise
+// =====================================================================
+
+Enum umsetzungsebene {
+  mandant
+  gruppe
+  produkt
+}
+
+Enum umsetzungsantwort_wert {
+  ja
+  nein
+  unbekannt
+}
+
+Enum umsetzung_status {
+  offen
+  in_bearbeitung
+  bestaetigt
+}
+
+Enum wirksamkeit_wert {
+  nicht_bewertet
+  wirksam
+  teilweise_wirksam
+  nicht_wirksam
+}
+
+Table umsetzungsantwort {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  auspraegung_id uuid [not null, ref: > auspraegung.id]
+  ebene umsetzungsebene [not null]
+  gruppe_id uuid [ref: >? produktgruppe.id]
+  produkt_id uuid [ref: >? produkt.id]
+  bearbeiter_id uuid [ref: >? benutzerkonto.id]
+  antwort umsetzungsantwort_wert [not null, default: 'unbekannt', note: 'Ja, Nein oder Unbekannt (A-30)']
+  status umsetzung_status [not null, default: 'offen', note: 'Bearbeitungsstand der Antwort (A-45)']
+  wirksamkeit wirksamkeit_wert [not null, default: 'nicht_bewertet', note: 'Ob die Massnahme wirkt (US-33, A-45)']
+  geaendert_am timestamptz [not null]
+
+  indexes {
+    (mandant_id, auspraegung_id, ebene, gruppe_id, produkt_id) [unique, note: 'In PostgreSQL mit NULLS NOT DISTINCT anlegen']
+  }
+
+  Note: '''
+    Zeigt, ob eine Ausspraegung fuer Mandant, Gruppe oder Produkt umgesetzt ist (US-01, US-02, US-03, US-22, US-23, US-33, A-27, A-30, A-39, A-45).
+    Regel: ebene = mandant => gruppe_id und produkt_id leer; gruppe => nur gruppe_id; produkt => nur produkt_id.
+    Zwei getrennte Angaben (A-45): "antwort" sagt, ob umgesetzt ist (Ja, Nein, Unbekannt). "wirksamkeit" sagt, ob es auch wirkt.
+    "status" zeigt nur, wie weit die Bearbeitung ist (offen, in Bearbeitung, bestaetigt).
+    Eine Antwort auf hoeherer Ebene gilt fuer alle Produkte darunter, ein Produkt kann abweichen (A-40). Das wird beim Auslesen berechnet.
+    Ein Produkt, das nicht unter den CRA faellt, hat keine Antworten.
+  '''
+}
+
+Table pruefpunkt_ergebnis {
+  antwort_id uuid [not null, ref: > umsetzungsantwort.id]
+  pruefpunkt_id uuid [not null, ref: > pruefpunkt.id]
+  erfuellt boolean [not null]
+
+  indexes {
+    (antwort_id, pruefpunkt_id) [pk]
+  }
+
+  Note: 'Checkliste zu einer Antwort mit Ja: zeigt, welche Unterpunkte erfuellt sind (A-31).'
+}
+
+Table frage_antwort {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  frage_id uuid [not null, ref: > frage.id]
+  option_id uuid [ref: >? frage_option.id, note: 'Bei Antworttyp auswahl']
+  produkt_id uuid [ref: >? produkt.id]
+  versand_id uuid [ref: >? fragebogen_versand.id, note: 'Gesetzt bei Antworten aus einem Lieferanten-Fragebogen']
+  bearbeiter_id uuid [ref: >? benutzerkonto.id]
+  antwort text
+  erfuellt boolean
+  geaendert_am timestamptz [not null]
+
+  Note: '''
+    Antwort eines Nutzers oder Lieferanten auf eine Frage eines Fragenkatalogs.
+    Grundlage fuer Lueckenanalyse (US-29), Lieferantenbewertung (US-30) und Produkteinstufung (US-31).
+  '''
+}
+
+Enum nachweis_typ {
+  text
+  datei
+}
+
+Table nachweis {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [ref: >? produkt.id, note: 'Produkt, zu dem der Nachweis gehoert. Macht "alle Nachweise eines Produkts" zu einer einfachen Abfrage (US-13, A-86)']
+  antwort_id uuid [ref: >? umsetzungsantwort.id]
+  zulieferbewertung_id uuid [ref: >? zulieferbewertung.id, note: 'Zusammen mit antwort_id erlaubt: Antwort stuetzt sich auf den Nachweis des Zulieferers (A-59)']
+  scan_id uuid [ref: >? scan.id]
+  sbom_id uuid [ref: >? sbom.id]
+  threat_model_id uuid [ref: >? threat_model.id]
+  risiko_id uuid [ref: >? risiko.id]
+  ce_kennzeichnung_id uuid [ref: >? ce_kennzeichnung.id]
+  versand_id uuid [ref: >? fragebogen_versand.id]
+  typ nachweis_typ [not null]
+  datei_ref varchar
+  text text
+  aufbewahrung_bis date
+
+  Note: '''
+    Beleg als Text oder Datei (A-33). Alle Nachweise eines Produkts sind an einer Stelle abrufbar (US-13, A-86).
+    Regel Bezug: genau eine der acht Bezugsspalten (antwort_id bis versand_id) ist gesetzt.
+    Ausnahme (A-59): antwort_id und zulieferbewertung_id duerfen zusammen gesetzt sein.
+    Regel Produkt: produkt_id ist immer gesetzt, wenn ein Produkt bekannt ist. Ohne andere Bezugsspalte gehoert der Nachweis direkt zum Produkt.
+    Bei Antworten auf Mandanten- oder Gruppenebene kann produkt_id leer bleiben. Der Nachweis gilt dann fuer alle Produkte darunter.
+    Regel Inhalt: typ = datei => datei_ref gesetzt, typ = text => text gesetzt.
+  '''
+}
+
+Table umsetzungskampagne {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  name varchar [not null]
+  start date
+  ende date
+  status varchar [not null]
+
+  Note: 'Phase des Umsetzungsplans, z. B. Welle 1 (US-08, A-28).'
+}
+
+Table umsetzungsplanpunkt {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  kampagne_id uuid [not null, ref: > umsetzungskampagne.id]
+  antwort_id uuid [not null, ref: > umsetzungsantwort.id]
+  verantwortlich_id uuid [not null, ref: > person.id]
+  frist date
+  status varchar [not null]
+
+  indexes {
+    (kampagne_id, antwort_id) [unique]
+  }
+
+  Note: 'Aufgabe im Umsetzungsplan: eine Antwort, die noch offen ist, mit Verantwortlichem und Frist innerhalb einer Kampagne (US-08, A-28).'
+}
+
+// =====================================================================
+// 9. Meldewesen und Ueberwachung
+// =====================================================================
+
+Table vorfall {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  beschreibung text [not null]
+  erkannt_am timestamptz [not null]
+  auswirkung varchar
+
+  Note: 'Schwerer Sicherheitsvorfall, der nicht aus einer Schwachstelle stammt (A-75, A-77).'
+}
+
+Enum meldung_art {
+  aktiv_ausgenutzte_schwachstelle
+  schwerer_vorfall
+}
+
+Table meldung {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [not null, ref: > produkt.id]
+  schwachstelle_id uuid [ref: >? schwachstelle.id]
+  vorfall_id uuid [ref: >? vorfall.id]
+  art meldung_art [not null]
+  kenntnis_am timestamptz [not null, note: 'Zeitpunkt, ab dem die Fristen laufen']
+  inhalt text [note: 'Text zum Uebertragen auf die Meldeplattform der ENISA (A-79)']
+  status varchar [not null]
+
+  Note: '''
+    Vorbereitete Meldung an die Behoerde, von Hand oder aus einer erkannten Schwachstelle (A-75, A-77).
+    Das Werkzeug meldet nichts selbst, ein Mensch reicht ein.
+    Regel: aktiv_ausgenutzte_schwachstelle => schwachstelle_id gesetzt, schwerer_vorfall => vorfall_id gesetzt.
+  '''
+}
+
+Enum frist_stufe {
+  fruehwarnung
+  meldung
+  abschluss
+}
+
+Enum frist_status {
+  offen
+  faellig
+  ueberfaellig
+  eingereicht
+}
+
+Table frist {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  meldung_id uuid [not null, ref: > meldung.id]
+  stufe frist_stufe [not null]
+  faellig_am timestamptz [not null]
+  eingereicht_am timestamptz
+  eingereicht_von uuid [ref: >? benutzerkonto.id, note: 'Wer eingereicht hat (A-80)']
+  eingereicht_inhalt text [note: 'Was eingereicht wurde, als Kopie des Textes zum Zeitpunkt der Einreichung (A-80)']
+  bestaetigung_ref varchar [note: 'Optional: Bestaetigung der Meldeplattform als Datei (A-80)']
+  status frist_status [not null, default: 'offen']
+
+  indexes {
+    (meldung_id, stufe) [unique]
+  }
+
+  Note: '''
+    Eine der drei Fristen einer Meldung: Fruehwarnung (24 Std.), Meldung (72 Std.), Abschlussbericht (A-77, A-78).
+    Das Werkzeug berechnet sie aus meldung.kenntnis_am. Der Status zeigt: eingereicht, faellig oder ueberfaellig.
+    Die Felder eingereicht_* halten fest, was wann von wem eingereicht wurde (A-80).
+  '''
+}
+
+Enum monitoring_typ {
+  geltungsbereich
+  katalogupdate
+  support
+  schwachstelle
+}
+
+Table monitoring_ereignis {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [ref: >? produkt.id]
+  typ monitoring_typ [not null]
+  erkannt_am timestamptz [not null]
+  beschreibung text
+  status varchar [not null]
+
+  Note: '''
+    Automatisch erkanntes Ereignis, z. B. eine neue aktiv ausgenutzte Schwachstelle im taeglichen SBOM-Abgleich (A-69, A-70).
+    Die Verantwortlichen des Produkts sehen es und waehlen: Meldung vorbereiten oder Betroffenheit pruefen.
+    Benachrichtigung per E-Mail oder Chat ist zurueckgestellt (A-82).
+  '''
+}
+
+Table stand_snapshot {
+  id uuid [pk]
+  mandant_id uuid [not null, ref: > mandant.id]
+  produkt_id uuid [ref: >? produkt.id, note: 'Leer = ganzer Mandant']
+  zeitpunkt timestamptz [not null]
+  erfuellt int [not null]
+  offen int [not null]
+
+  Note: 'Momentaufnahme des Umsetzungsstands fuer den Verlauf im Dashboard (A-47, A-48).'
+}
+
+Table audit_log {
+  id uuid [pk]
+  mandant_id uuid [ref: >? mandant.id, note: 'Leer bei Aktionen von Betreiber-Konten']
+  konto_id uuid [ref: >? benutzerkonto.id]
+  objekt_typ varchar [not null]
+  objekt_id uuid [not null, note: 'Polymorpher Verweis, bewusst ohne Fremdschluessel']
+  aktion varchar [not null]
+  alt_wert text
+  neu_wert text
+  zeitpunkt timestamptz [not null]
+
+  Note: 'Protokolliert, wer wann welchen Wert von was auf was geaendert hat.'
+}
+
+// =====================================================================
+// Gruppierung
+// =====================================================================
+
+TableGroup "1 Mandant und Plattform" {
+  mandant
+  export_job
+}
+
+TableGroup "2 Personen, Konten und Rechte" {
+  person
+  sso_verbindung
+  sso_gruppe
+  benutzerkonto
+  benutzergruppe
+  benutzergruppe_mitglied
+  rolle
+  berechtigung
+}
+
+TableGroup "3 Organisationen und Zulieferer" {
+  organisation
+  organisation_rolle
+  zulieferbeziehung
+  kunde_produkt
+  fragebogen_versand
+  zulieferbewertung
+}
+
+TableGroup "4 Produkte" {
+  produktgruppe
+  produktcluster
+  produktcluster_mitglied
+  klasse
+  eintrag
+  produkt
+  produktvorlage
+  fernverarbeitung
+  produkteinstufung
+  produktversion
+}
+
+TableGroup "5 Software und Schwachstellen" {
+  sbom
+  komponente
+  sbom_eintrag
+  scan
+  befund
+  schwachstelle
+  betroffenheit
+}
+
+TableGroup "6 Threat Models, Risiken, CE und Aussagen" {
+  threat_model
+  bedrohung
+  risiko
+  risikobewertung
+  ce_vorlage
+  ce_kennzeichnung
+  compliance_aussage
+}
+
+TableGroup "7 CRA-Katalog und Maßnahmen" {
+  kategorie
+  paragraph
+  massnahmenkatalog_version
+  massnahme
+  massnahme_deaktivierung
+  massnahme_geltung
+  massnahme_paragraph
+  massnahme_klasse
+  auspraegung
+  pruefpunkt
+  fragenkatalog
+  frage
+  frage_option
+}
+
+TableGroup "8 Umsetzung und Nachweise" {
+  umsetzungsantwort
+  pruefpunkt_ergebnis
+  frage_antwort
+  nachweis
+  umsetzungskampagne
+  umsetzungsplanpunkt
+}
+
+TableGroup "9 Meldewesen und Überwachung" {
+  vorfall
+  meldung
+  frist
+  monitoring_ereignis
+  stand_snapshot
+  audit_log
+}
