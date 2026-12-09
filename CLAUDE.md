@@ -35,4 +35,5 @@ Next.js (App Router, TypeScript) · Tailwind CSS + shadcn/ui · Drizzle ORM · P
 ## Status
 
 - Docs written; app not yet scaffolded.
-- Prerequisites missing on the dev machine: Node.js LTS and git.
+- Git is installed and the repo is pushed to `git@github.com:vanessaBue81/CRA-Assistant-v1.git` (branch `main`).
+- Prerequisite still missing on the dev machine: Node.js LTS.
