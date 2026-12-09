@@ -11,6 +11,7 @@ Multi-tenant web app that helps companies manage their obligations under the EU 
 | `docs/design.md` | Visual design: palette, shapes, components, dashboard layout |
 | `docs/sources/cra_assistant_v2.dbml` | Data model – **source of truth** for the database schema |
 | `docs/sources/` | Original input files, never edit them. The user stories CSV is Windows-1252 encoded; prefer `docs/anforderungen.md` |
+| `docs/plans/` | Implementation plans, one per session (`README.md` has order, dependencies and status). Work on one plan at a time |
 | `app/` | The application code |
 
 ## Rules that always apply
